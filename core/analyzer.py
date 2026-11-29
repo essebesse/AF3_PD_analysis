@@ -809,7 +809,8 @@ def analyze_sample(pred_dir: Path, prefix: str, seed: int, sample_num: int,
 
 
 def analyze_prediction_all_models(pred_dir: Path, ipsae_pae_cutoff: float = 10.0,
-                                   top_only: bool = False, bait_override=None) -> List[Dict]:
+                                   top_only: bool = False, bait_override=None,
+                                   run_alphajudge: bool = False) -> List[Dict]:
     """
     Analyze models in a prediction directory.
 
@@ -827,6 +828,8 @@ def analyze_prediction_all_models(pred_dir: Path, ipsae_pae_cutoff: float = 10.0
         top_only: If True, only analyze the top-ranked model.
         bait_override: bait chain IDs ('A,B' or a list) for complexes with
             more than two chains; default rule in assign_bait_chains().
+        run_alphajudge: also score the models with AlphaJudge (all
+            formats; see core/alphajudge_scores.py). Adds interface_meta_score.
     Returns list of analysis results, one per model.
     """
     from core.scanner import resolve_prediction_dir
@@ -836,6 +839,14 @@ def analyze_prediction_all_models(pred_dir: Path, ipsae_pae_cutoff: float = 10.0
     for r in results:
         r['prediction_dir'] = str(pred_dir)   # where to write af3_app_analysis.json
         r['bait_override'] = ','.join(override) if override else None
+    if run_alphajudge and results:
+        from core.alphajudge_scores import attach_alphajudge
+        try:
+            attach_alphajudge(results, pred_dir)
+        except Exception as e:
+            # AlphaJudge must never cost the rest of the analysis
+            for r in results:
+                r['alphajudge_error'] = f"AlphaJudge failed: {e}"
     return results
 
 

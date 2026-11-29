@@ -39,7 +39,8 @@ def _no_models_hint(input_dir: Path) -> None:
 
 
 def analyze_single_prediction(pred_dir: Path, pae_cutoff: float = 10.0,
-                               all_models: bool = False, bait_chains: str = None) -> list:
+                               all_models: bool = False, bait_chains: str = None,
+                               alphajudge: bool = False) -> list:
     """
     Analyze a single prediction directory.
     Default: top-ranked model only. --all_models: all 5 seed/sample models.
@@ -47,7 +48,7 @@ def analyze_single_prediction(pred_dir: Path, pae_cutoff: float = 10.0,
     from core.analyzer import analyze_prediction_all_models
     return analyze_prediction_all_models(
         pred_dir, ipsae_pae_cutoff=pae_cutoff, top_only=(not all_models),
-        bait_override=bait_chains,
+        bait_override=bait_chains, run_alphajudge=alphajudge,
     )
 
 
@@ -67,6 +68,9 @@ def main():
                         help='Bait chain IDs for complexes with more than two chains, e.g. "A,B" '
                              '(default: chain A and its copies; with "_with_" in the folder name '
                              'every chain but the last protein)')
+    parser.add_argument('--alphajudge', action='store_true',
+                        help='Also run AlphaJudge (interface_meta_score; AF2 models need PAE, '
+                             'needs pip install alphajudge, ~15-25 s per model)')
     parser.add_argument('--output_file', type=str, default=None,
                         help='Output JSON file (default: af3_app_all_models_analysis.json in input_dir)')
 
@@ -114,7 +118,8 @@ def main():
     analyze_fn = partial(analyze_single_prediction,
                          pae_cutoff=args.pae_cutoff,
                          all_models=args.all_models,
-                         bait_chains=args.bait_chains)
+                         bait_chains=args.bait_chains,
+                         alphajudge=args.alphajudge)
 
     with Pool(actual_cpus) as pool:
         for i, result_list in enumerate(pool.imap_unordered(
