@@ -212,12 +212,69 @@ _PER_PRED_SECS = {
 }
 
 
-def _estimate_local_runtime(pred_count: int, num_cpus: int, analyze_all: bool,
-                             dominant_format: str) -> str:
-    if pred_count <= 0:
-        return "—"
+# AlphaJudge adds ~15-25 s per AF3 model (biophysics included; measured on a
+# two-chain complex of ~3,400 residues; 50 s for a 4-chain AF3 Server model).
+_ALPHAJUDGE_SECS_PER_MODEL = 20.0
+# Formats AlphaJudge scores (same as core.alphajudge_scores.SUPPORTED_FORMATS)
+AJ_FORMATS = ('af3', 'server_flat', 'af2', 'alphapulldown')
+
+
+def _per_pred_secs(dominant_format: str, analyze_all: bool, run_aj: bool = False) -> float:
     unit = _PER_PRED_SECS.get((dominant_format, analyze_all),
                               _PER_PRED_SECS[('af3', analyze_all)])
+    if run_aj and dominant_format in AJ_FORMATS:
+        unit += _ALPHAJUDGE_SECS_PER_MODEL * (5 if analyze_all else 1)
+    return unit
+
+
+def _alphajudge_checkbox(key: str) -> bool:
+    """'Run AlphaJudge' option, off by default (~15-25 s per model); disabled
+    with a hint when it is not installed."""
+    from core.alphajudge_scores import alphajudge_available
+    available = alphajudge_available()
+    return st.checkbox(
+        "Run AlphaJudge (AJ Interface Score)", value=False, key=key,
+        disabled=not available,
+        help=("AlphaJudge (KosinskiLab) scores every interface with confidence metrics and "
+              "interface biophysics. AJ Interface Score = its interface_meta_score, the mean of 11 of these metrics, each as a "
+              "percentile against real interfaces; it includes iptm and the AF ranking score. "
+              "All input formats; AF2 / AlphaPulldown models need a PAE matrix (ranked_N_PAE.csv "
+              "or pae_<model>.json). Adds ~15-25 s per model, more "
+              "for large complexes; results are saved in each "
+              "prediction folder (alphajudge_metrics.json) and reused."
+              if available else
+              "AlphaJudge is not installed in this environment: pip install alphajudge"),
+    )
+
+
+def _complete_cached_names(cached: list, run_aj: bool) -> set:
+    """Predictions in the cache that need no new run. With AlphaJudge on,
+    predictions analysed without it count as missing (any format it supports)."""
+    names = {r.get('prediction_name') for r in cached if r.get('prediction_name')}
+    if run_aj:
+        names -= {r.get('prediction_name') for r in cached
+                  if r.get('format') in AJ_FORMATS and 'alphajudge' not in r}
+    return names
+
+
+def _report_alphajudge(results: list):
+    """Summarise AlphaJudge coverage after a run: scored, failed, not AF3."""
+    scored = sum(1 for r in results if r.get('interface_meta_score') is not None)
+    failed = [r for r in results if r.get('format') in AJ_FORMATS and r.get('alphajudge_error')]
+    other = sum(1 for r in results if r.get('format') not in AJ_FORMATS)
+    st.info(f"AlphaJudge: AJ Interface Score for {scored} of {len(results)} models.")
+    if failed:
+        st.warning(f"AlphaJudge failed for {len(failed)} model(s). First: "
+                   f"{failed[0].get('prediction_name', '')}: {failed[0]['alphajudge_error']}")
+    if other:
+        st.caption(f"{other} model(s) have a format AlphaJudge does not support.")
+
+
+def _estimate_local_runtime(pred_count: int, num_cpus: int, analyze_all: bool,
+                             dominant_format: str, run_aj: bool = False) -> str:
+    if pred_count <= 0:
+        return "—"
+    unit = _per_pred_secs(dominant_format, analyze_all, run_aj)
     # Multiprocessing overhead: ~20% loss at high CPU counts
     effective_cpus = max(1, num_cpus * 0.8)
     total = pred_count * unit / effective_cpus
@@ -243,6 +300,7 @@ def show_local_execution(project_path: str, af3_folder: str,
     with col2:
         analyze_all = st.checkbox("Analyze all 5 models per prediction", value=False,
                                    help="Default: top-ranked model only. Check to analyze all seed/sample models.")
+        run_aj = _alphajudge_checkbox("local_alphajudge")
 
         skip_cached = False
         if cache_file.exists():
@@ -263,23 +321,25 @@ def show_local_execution(project_path: str, af3_folder: str,
         try:
             import json as _json
             with open(cache_file) as _f:
-                _cached_names = {r.get('prediction_name') for r in _json.load(_f) if r.get('prediction_name')}
+                _cached_names = _complete_cached_names(_json.load(_f), run_aj)
             from core.scanner import AF3Scanner
             _all = AF3Scanner(Path(af3_folder)).scan()
             n_to_run = sum(1 for p in _all if p['name'] not in _cached_names)
         except Exception:
             n_to_run = pred_count
 
-    eta = _estimate_local_runtime(n_to_run, num_cpus, analyze_all, dominant_format)
+    eta = _estimate_local_runtime(n_to_run, num_cpus, analyze_all, dominant_format, run_aj)
 
     sum_col1, sum_col2, sum_col3 = st.columns(3)
     sum_col1.metric("Predictions to analyze", n_to_run)
     sum_col2.metric("Models per prediction", "all 5" if analyze_all else "top only")
     sum_col3.metric("Estimated runtime", eta,
                     help=(
-                        f"Rough estimate: ~{_PER_PRED_SECS.get((dominant_format, analyze_all), 1.0):.1f}s "
+                        f"Rough estimate: ~{_per_pred_secs(dominant_format, analyze_all, run_aj):.1f}s "
                         f"per prediction (single-CPU), divided by {num_cpus} CPUs × 0.8 efficiency, "
                         "plus ~5s fixed overhead. Real time varies with chain size and disk speed."
+                        + (" AlphaJudge: ~15-25 s per model, not rerun when its results are already "
+                           "in the prediction folder." if run_aj else "")
                     ))
 
     st.divider()
@@ -293,7 +353,7 @@ def show_local_execution(project_path: str, af3_folder: str,
         btn_label = f"Start Local Analysis ({n_to_run} predictions)"
     if st.button(btn_label, type="primary", disabled=(n_to_run == 0)):
         run_local_analysis(project_path, af3_folder, num_cpus, pae_cutoff,
-                           analyze_all, skip_cached, bait_override)
+                           analyze_all, skip_cached, bait_override, run_aj)
 
 
 def write_summary_txt(results: list, out_path: Path, pae_cutoff: float, analyze_all: bool,
@@ -388,7 +448,7 @@ def write_summary_txt(results: list, out_path: Path, pae_cutoff: float, analyze_
 
 def run_local_analysis(project_path: str, af3_folder: str, num_cpus: int, pae_cutoff: float,
                        analyze_all: bool = True, skip_cached: bool = False,
-                       bait_override: str = ''):
+                       bait_override: str = '', run_aj: bool = False):
     """Run analysis locally with multiprocessing."""
 
     progress_bar = st.progress(0)
@@ -421,8 +481,11 @@ def run_local_analysis(project_path: str, af3_folder: str, num_cpus: int, pae_cu
             try:
                 with open(cache_file) as f:
                     cached_results = json.load(f)
-                cached_names = {r.get('prediction_name') for r in cached_results if r.get('prediction_name')}
+                cached_names = _complete_cached_names(cached_results, run_aj)
                 pred_dirs = [d for d in all_pred_dirs if d.name not in cached_names]
+                # Predictions rerun for AlphaJudge replace their old cache entries
+                cached_results = [r for r in cached_results
+                                  if r.get('prediction_name') in cached_names]
                 skipped = len(all_pred_dirs) - len(pred_dirs)
                 st.info(f"Skipping {skipped} predictions already in cache; {len(pred_dirs)} to analyze.")
             except Exception as e:
@@ -459,7 +522,8 @@ def run_local_analysis(project_path: str, af3_folder: str, num_cpus: int, pae_cu
         analyze_fn = partial(analyze_prediction_all_models,
                              ipsae_pae_cutoff=pae_cutoff,
                              top_only=not analyze_all,
-                             bait_override=bait_override or None)
+                             bait_override=bait_override or None,
+                             run_alphajudge=run_aj)
 
         all_results = []
         try:
@@ -552,6 +616,8 @@ def run_local_analysis(project_path: str, af3_folder: str, num_cpus: int, pae_cu
             )
         else:
             st.success(f"Total models analyzed: {len(results)}")
+        if run_aj:
+            _report_alphajudge(all_results)
 
     except Exception as e:
         st.error(f"Analysis failed: {e}")
@@ -828,6 +894,10 @@ def show_slurm_execution(project_path: str, af3_folder: str, pred_count: int,
         pae_cutoff = st.slider("PAE cutoff (Å):", 5.0, 15.0, 10.0, 0.5, key="slurm_pae")
         analyze_all = st.checkbox("Analyze all 5 models per prediction", value=False, key="slurm_all_models",
                                    help="Default: top-ranked model only.")
+        run_aj = _alphajudge_checkbox("slurm_alphajudge")
+        if run_aj:
+            st.caption("AlphaJudge must also be installed in the cluster environment "
+                       "(env_setup in slurm_config.toml); ~15-25 s per model.")
         shown = {k: cfg[k] for k in ("partition", "qos", "account", "time") if cfg[k]}
         st.caption("SLURM options: " + (", ".join(f"{k}={v}" for k, v in shown.items())
                                         or "cluster defaults"))
@@ -852,7 +922,7 @@ def show_slurm_execution(project_path: str, af3_folder: str, pred_count: int,
 
     if st.button("Submit to SLURM", type="primary"):
         submit_slurm_jobs(af3_folder, int(num_jobs), cpus_per_job, memory,
-                          pae_cutoff, analyze_all, int(max_concurrent), cfg, bait_override)
+                          pae_cutoff, analyze_all, int(max_concurrent), cfg, bait_override, run_aj)
 
 
 def _sh_quote(s: str) -> str:
@@ -862,7 +932,8 @@ def _sh_quote(s: str) -> str:
 
 def submit_slurm_jobs(af3_folder: str, num_jobs: int, cpus_per_job: int,
                       memory: str, pae_cutoff: float, analyze_all: bool,
-                      max_concurrent: int, cfg: dict, bait_override: str = ''):
+                      max_concurrent: int, cfg: dict, bait_override: str = '',
+                      run_aj: bool = False):
     """Split predictions into chunks and submit them as one SLURM job array."""
     from core.scanner import AF3Scanner
     from core.slurm_manager import submit_job
@@ -952,7 +1023,8 @@ print(f"Analyzing {{len(pred_dirs)}} predictions with {cpus_per_job} CPUs...")
 analyze_fn = partial(analyze_prediction_all_models,
                      ipsae_pae_cutoff={pae_cutoff},
                      top_only={not analyze_all},
-                     bait_override={(bait_override or None)!r})
+                     bait_override={(bait_override or None)!r},
+                     run_alphajudge={bool(run_aj)})
 
 all_results = []
 with Pool({cpus_per_job}) as pool:

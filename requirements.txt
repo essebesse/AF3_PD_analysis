@@ -6,4 +6,6 @@ matplotlib
 gemmi
 openpyxl
 requests
+# Optional: AJ Interface Score (AlphaJudge), "Run AlphaJudge" on the Analyze page
+alphajudge>=1.4.1
 tomli; python_version < "3.11"

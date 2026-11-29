@@ -522,7 +522,22 @@ def show_detailed(project_path: str, af3_folder: str):
             if st.session_state.get('_detail_pae_problem'):
                 st.warning(st.session_state['_detail_pae_problem'])
 
-            tab0, tab1, tab2, tab3, tab5, tab4 = st.tabs(["3D Structure", "PAE Plots", "Interface Contacts", "Model Comparison", "PyMOL Scripts", "Export"])
+            tab0, tab1, tab2, tab3, tab_aj, tab5, tab4 = st.tabs(["3D Structure", "PAE Plots", "Interface Contacts", "Model Comparison", "AlphaJudge", "PyMOL Scripts", "Export"])
+
+            # Filled first: it only reads stored results, so it shows at once
+            # instead of after the 3D viewer and plots of the tabs before it.
+            with tab_aj:
+                st.markdown("### AlphaJudge metrics")
+                from pages.results import render_alphajudge_metrics, AJ_HELP
+                _pair_str = ":".join(pair_ids) if len(pair_ids) == 2 else None
+                _pair_info = _pairs_by_set.get(frozenset(pair_ids)) if _pair_str else None
+                _meta = (_pair_info or {}).get('interface_meta_score')
+                if _meta is None and _pair_str and set(_split_pair(record.get('chain_pair'))) == set(pair_ids):
+                    _meta = record.get('interface_meta_score')
+                if _meta is not None:
+                    st.metric(f"AJ Interface Score ({_pair_str})", f"{_meta:.3f}",
+                              help=AJ_HELP.replace(" Click a cell for all AlphaJudge metrics.", ""))
+                render_alphajudge_metrics(record, _pair_str, key=f"_detail_aj_csv_{model_key}")
 
             with tab0:
                 st.markdown("### 3D Structure Viewer")
